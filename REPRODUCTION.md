@@ -31,7 +31,7 @@ All trained model weights live at: **[https://huggingface.co/ahmed-3m/InkjetOOD]
 
 | File on HF | Local Alias (`download_weights.py`) | Description | AUROC / Metric | Params |
 |---|---|---|---|---|
-| `models/cdm_v3_baseline.pt` | `models/cdm_baseline.pt` | **CDM `λ=0.0`, `base_ch=128` (baseline family)** — requires `--base_channels 128` | `0.8673 ± 0.0230` (5-fold CV) | `34.2 M` |
+| `models/cdm_v3_baseline.pt` | `models/cdm_baseline.pt` | Pretrained CDM `λ=0.0`, `base_ch=128` — requires `--base_channels 128` in `evaluate.py` | `λ=0.0` baseline checkpoint (thesis 5-fold CV `λ=0.0` baseline: `0.8673 ± 0.0230`) | `34.2 M` |
 | `models/cdm_v3_yolo_bbox.pt` | `models/cdm_proposed.pt` | CDM `λ=0.01`, `base_ch=64` — single-split diagnostic best | `0.8603` (single-split) | `9.33 M` |
 | `models/cdm_v3_test.pt` | *(manual download)* | CDM `λ=0.01`, `base_ch=64` (dev checkpoint) | `≈0.85` | `9.33 M` |
 | `models/yolo_best.pt` | `models/yolo_best.pt` | Fine-tuned `YOLOv8m` detector (8 print features; PDF erratum: `YOLOv8n`) | `mAP@50 = 0.950` | `25.86 M` |
@@ -72,7 +72,7 @@ python evaluate.py \
     --out_dir results/eval_proposed
 ```
 
-> **Checkpoint note:** `evaluate.py` defaults to `--base_channels 64` (from `configs/default.py`) and runs a single 80/20 split (`seed=42`). Pass `--base_channels 128` when loading `models/cdm_baseline.pt` (`34.2 M` params), or `--base_channels 64` when loading `models/cdm_proposed.pt` (`9.33 M` params, expected single-split AUROC `≈ 0.8603` in `results/eval_proposed/metrics.json`). Reproducing the thesis headline **`0.8673 ± 0.0230`** requires 5-fold CV (Path C below).
+> **Checkpoint note:** `evaluate.py` defaults to `--base_channels 64` (from `configs/default.py`) and runs a single 80/20 split (`seed=42`) with `yolo_model=None` (fixed boxes). Pass `--base_channels 128` when loading `models/cdm_baseline.pt` (`34.2 M` params), or `--base_channels 64` when loading `models/cdm_proposed.pt` (`9.33 M` params, expected single-split AUROC `≈ 0.8603` in `results/eval_proposed/metrics.json`). For 5-fold CV (and how the repository's row-level CV scripts differ from the thesis image-level protocol), see Path C and [Dataset](#dataset) below.
 
 ---
 
@@ -106,19 +106,20 @@ CUDA_VISIBLE_DEVICES=0 python train.py \
     --out_dir results/train_proposed
 ```
 
-> **Note on batch size:** With separation loss (`λ > 0`), `src/trainer.py` performs 3 forward passes per step (`mse` + `c=GOOD` + `c=BAD`). Use `--batch_size 64` with `λ > 0` to avoid OOM on a 32 GB GPU (or `batch_size=64` across all `λ` values to eliminate batch-size confounds, as in `run_inkjet_ablation.sh`).
+> **Note on batch size:** With separation loss (`λ > 0`), `src/trainer.py` performs 3 forward passes per step (`mse` + `c=GOOD` + `c=BAD`), so `--batch_size 64` is required to avoid OOM on a 32 GB GPU. The thesis 5-fold CV ablation (`docs/EXPERIMENTS.md`, `run_inkjet_ablation.sh`) uses **`batch_size=64` across all `λ` values (including `λ=0.0`)** to eliminate batch-size confounds (`--batch_size 128` in `configs/default.py` is only for standalone single-split `λ=0.0` runs).
 
 ---
 
-### Path C — 5-fold cross-validation (thesis main result, ~15–24 hours on 32 GB GPU)
+### Path C — 5-fold cross-validation (`K=100`, ~15–24 hours on 32 GB GPU)
 
 ```bash
-# Reproduces the thesis 5-fold CV baseline: AUROC 0.8673 ± 0.0230 (K=100)
+# Repository 5-fold CV run at λ=0.0 (shared width base_channels=64, batch_size=64, K=100)
 export INKJET_DATA_DIR=/path/to/FTI_Zer0P_dataset
 
 CUDA_VISIBLE_DEVICES=0 python run_cv.py \
     --epochs 100 \
-    --batch_size 128 \
+    --batch_size 64 \
+    --base_channels 64 \
     --sep_loss_weight 0.0 \
     --num_trials 100 \
     --n_folds 5 \
@@ -126,13 +127,17 @@ CUDA_VISIBLE_DEVICES=0 python run_cv.py \
     --out_dir results/cv_lambda0
 ```
 
-Or run the full `λ ∈ {0.0, 0.01, 0.02, 0.05}` 5-fold CV ablation at **`K=100`** (`BATCH_SIZE=64`, matching the thesis protocol):
+Or run the full `λ ∈ {0.0, 0.01, 0.02, 0.05}` 5-fold CV sweep (`BATCH_SIZE=64`, `BASE_CHANNELS=64`, `NUM_TRIALS=100` for all four `λ` values):
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 bash run_inkjet_ablation.sh
 ```
 
-> **Script note (`K=100` vs. `K=50`):** `run_inkjet_ablation.sh` (at repo root) uses `NUM_TRIALS=100` and `BATCH_SIZE=64`, matching the thesis 5-fold CV protocol. The helper scripts `scripts/run_cv.sh` and `scripts/run_cv_ablation.sh` pass `--num_trials 50` (matching the faster exploratory `NUM_TRIALS = 50` default in `configs/default.py`); pass `--num_trials 100` for thesis-comparable estimates.
+> **Important protocol distinction (thesis image-level CV vs. repository CV scripts):**
+> 1. **Split grouping:** The thesis headline (`0.8673 ± 0.0230` AUROC) was evaluated under **image-level grouped 5-fold CV** across the `573` source-image groups (`6,408` `YOLOv8m` crops). In this repository, `src/cross_validation.py` applies row-level `StratifiedKFold` directly to `metadata.csv` rows (`skf.split(df, labels)`) without grouping by source image, so multiple feature rows from the same source print can appear in both train and test folds. The repository CV scripts therefore do **not** reproduce the thesis's image-level grouped split as-is.
+> 2. **YOLO cropping (`--use_yolo`):** Both the `run_cv.py` command above and `run_inkjet_ablation.sh` omit `--use_yolo`, so `run_cv.py` sets `yolo_model = None` and `src/dataset.py` uses a fixed normalized bounding box (`[0.5, 0.5, 0.3, 0.3]`) per `metadata.csv` row rather than `YOLOv8m` detections. Pass `--use_yolo` to `run_cv.py` (with `models/yolo_best.pt` downloaded) to enable Stage-1 `YOLOv8m` crop extraction, while keeping in mind that `src/cross_validation.py` still splits by metadata row rather than by source image.
+> 3. **Width & batch size:** The 4-`λ` 5-fold CV ablation (`docs/EXPERIMENTS.md`, `run_inkjet_ablation.sh`) uses one shared width (`base_channels=64`, `9.33 M` params) and `batch_size=64` for all `λ ∈ {0.0, 0.01, 0.02, 0.05}` to eliminate confounds. Pass `--base_channels 128` only if training the larger `34.2 M`-parameter architecture matching the hosted `models/cdm_v3_baseline.pt` checkpoint.
+> 4. **Script note (`K=100` vs. `K=50`):** `run_inkjet_ablation.sh` uses `NUM_TRIALS=100` and `BATCH_SIZE=64`. The helper scripts `scripts/run_cv.sh` and `scripts/run_cv_ablation.sh` pass `--num_trials 50` (matching the faster exploratory `NUM_TRIALS = 50` default in `configs/default.py`); pass `--num_trials 100` for `K=100` estimates.
 
 ---
 
@@ -168,18 +173,24 @@ python download_weights.py
 ```
 This downloads to `models/`:
 - `models/yolo_best.pt` — fine-tuned `YOLOv8m` feature detector (`25.86 M` params)
-- `models/cdm_baseline.pt` — copy of HF `models/cdm_v3_baseline.pt` (`λ=0.0`, `base_ch=128`, `34.2 M` params; 5-fold CV baseline family: `0.8673 ± 0.0230`)
+- `models/cdm_baseline.pt` — copy of HF `models/cdm_v3_baseline.pt` (`λ=0.0`, `base_ch=128`, `34.2 M` params; requires `--base_channels 128` in `evaluate.py`)
 - `models/cdm_proposed.pt` — copy of HF `models/cdm_v3_yolo_bbox.pt` (`λ=0.01`, `base_ch=64`, `9.33 M` params; single-split diagnostic: `0.8603`)
 
 **Step 2 — Prepare your dataset**
 
 Download the public `FTI_Zer0P` dataset from [Zenodo (DOI: 10.5281/zenodo.11444566)](https://zenodo.org/records/11444566) (CC BY 4.0, see [DATASET_LICENSE.md](DATASET_LICENSE.md)). Metadata (`feature_cls.csv` → `metadata.csv`) is also available on HuggingFace at [`ahmed-3m/InkjetOOD`](https://huggingface.co/ahmed-3m/InkjetOOD) via `python download_weights.py --also-data`.
 
-Set the path to the root directory containing print images and `metadata.csv`:
+> **Path note for `--also-data`:** `download_weights.py --also-data` always writes `metadata.csv` to `data/inkjet_dataset/metadata.csv` inside this repository and ignores `INKJET_DATA_DIR`, whereas `configs/default.py`, `evaluate.py`, and `run_cv.py` read `$INKJET_DATA_DIR/metadata.csv`. When your Zenodo images live in a separate `INKJET_DATA_DIR`, either copy the downloaded file into that directory or pass `--metadata` explicitly:
+
 ```bash
 export INKJET_DATA_DIR=/path/to/FTI_Zer0P_dataset
+
+# Option 1: copy downloaded metadata.csv into $INKJET_DATA_DIR
+cp data/inkjet_dataset/metadata.csv "$INKJET_DATA_DIR/metadata.csv"
+
+# Option 2: pass the downloaded path directly to evaluate.py / run_cv.py / train.py
+# --metadata data/inkjet_dataset/metadata.csv --img_dir "$INKJET_DATA_DIR"
 ```
-Or pass it directly: `--metadata /path/to/metadata.csv --img_dir /path/to/images`
 
 **Step 3 — Run evaluation**
 ```bash
@@ -259,7 +270,7 @@ python scripts/plot_inkjet_results.py --out_dir results/figures
 
 ## Step-by-Step: 5-Fold Cross-Validation
 
-5-fold cross-validation (`K=100`) is the **primary evaluation protocol** in the thesis, providing cross-fold confidence intervals where a single 80/20 split is too noisy on small industrial data.
+5-fold cross-validation (`K=100`, `batch_size=64`, shared `base_channels=64`) is the **primary evaluation protocol** in the thesis, providing cross-fold confidence intervals where a single 80/20 split is too noisy on small industrial data. *(Note: as detailed in Path C above and under [Dataset](#dataset), the repository's `src/cross_validation.py` splits `metadata.csv` rows via `StratifiedKFold` rather than grouping by source image, and omits `--use_yolo` unless explicitly passed.)*
 
 **Step 1 — Run CV for each `λ` value**
 ```bash
@@ -270,6 +281,7 @@ for LAM in 0.0 0.01 0.02 0.05; do
       --sep_loss_weight $LAM \
       --epochs 100 \
       --batch_size 64 \
+      --base_channels 64 \
       --num_trials 100 \
       --n_folds 5 \
       --seed 42 \
@@ -277,7 +289,7 @@ for LAM in 0.0 0.01 0.02 0.05; do
 done
 ```
 
-Or run the bundled thesis ablation script (`NUM_TRIALS=100`, `BATCH_SIZE=64`):
+Or run the bundled 4-`λ` CV script (`NUM_TRIALS=100`, `BATCH_SIZE=64`, default `BASE_CHANNELS=64`, without `--use_yolo`):
 ```bash
 CUDA_VISIBLE_DEVICES=0 bash run_inkjet_ablation.sh
 ```
@@ -402,9 +414,9 @@ Input crop (128×128×3)
    └───────────────────────────────────────────────────────────┘
 ```
 
-- **Parameters (`BASE_CHANNELS`):** `base_channels=64` (default in `configs/default.py` and `NoisePredictorV3`) → **`9.33 M`** params (`cdm_v3_yolo_bbox.pt` / `cdm_proposed.pt`); `base_channels=128` (`--base_channels 128`) → **`34.2 M`** params (`cdm_v3_baseline.pt` / `cdm_baseline.pt`).
+- **Parameters (`BASE_CHANNELS`):** `base_channels=64` (default in `configs/default.py` and `NoisePredictorV3`, used across all four `λ` values in `run_inkjet_ablation.sh` and by `cdm_v3_yolo_bbox.pt` / `cdm_proposed.pt`) → **`9.33 M`** params; `base_channels=128` (`--base_channels 128`, matching pretrained `cdm_v3_baseline.pt` / `cdm_baseline.pt`) → **`34.2 M`** params.
 - **Diffusion schedule:** Cosine, `T=1000` (`src/diffusion.py`).
-- **Training:** `100` epochs, AdamW (`lr=2e-4`, cosine annealing), `batch_size=64` (all `λ` in `run_inkjet_ablation.sh`) or `128` (`λ=0.0`).
+- **Training:** `100` epochs, AdamW (`lr=2e-4`, cosine annealing), `batch_size=64` across all `λ` values in the 5-fold CV ablation (`docs/EXPERIMENTS.md`, `run_inkjet_ablation.sh`; `configs/default.py` defaults to `BATCH_SIZE=128` for standalone single-split `λ=0.0` runs).
 - **Separation loss (`src/trainer.py`):** `L = L_MSE − λ · MSE(ε̂_GOOD, ε̂_BAD)` (skipped when `λ=0.0`).
 - **Stage-1 detector:** Fine-tuned `YOLOv8m` (`models/yolo_best.pt`, `25.86 M` parameters, `mAP@50 = 0.950`; thesis PDF text erratum prints `YOLOv8n`).
 
@@ -458,12 +470,14 @@ InkjetOOD/
 
 The public **FTI_Zer0P** inkjet print dataset (PROFACTOR GmbH, Zenodo DOI [`10.5281/zenodo.11444566`](https://doi.org/10.5281/zenodo.11444566), CC BY 4.0 — see [DATASET_LICENSE.md](DATASET_LICENSE.md)) is referenced in two complementary ways across the thesis and codebase:
 
-- **Full thesis two-stage crop corpus (`6,408` crops / `573` source-image groups):** Running Stage-1 `YOLOv8m` (`models/yolo_best.pt`) over the `573` source-image groups (`1920×1080` frames) extracts **`6,408` `128×128` RGB crops** (~11 feature detections per frame) across 8 print feature classes (`angle`, `dist1`, `dist6`, `dots`, `edge1`–`edge4`), evaluated under image-level 5-fold stratified CV (`K=100`).
-- **Tabular metadata index (`1,327` rows in `metadata.csv` / `data/metadata/feature_cls.csv`):** Each row in `metadata.csv` is one `(file_name, label, feature)` entry (`1,327` rows total — previously rounded to `~1330` in earlier notes; an 80/20 split yields `N=266` test rows: `174` GOOD, `92` BAD). In `src/dataset.py`, passing `--use_yolo` (`yolo_model` loaded) expands each image into all `YOLOv8m` feature detections, whereas running without `--use_yolo` (including `evaluate.py`, which sets `yolo_model=None`) falls back to one fixed bounding box per `metadata.csv` row. During training, minority `BAD` samples are oversampled per feature up to `MAX_RATIO = 3.0` with light augmentation (`_augment_pil`).
+- **Full thesis two-stage crop corpus (`6,408` crops / `573` source-image groups):** In the thesis protocol, running Stage-1 `YOLOv8m` (`models/yolo_best.pt`) over the `573` source-image groups (`1920×1080` frames) extracts **`6,408` `128×128` RGB crops** (~11 feature detections per frame) across 8 print feature classes (`angle`, `dist1`, `dist6`, `dots`, `edge1`–`edge4`), evaluated under **image-level grouped 5-fold stratified CV** (`K=100`) so all crops from a source image stay in the same fold.
+- **Repository tabular metadata & CV scripts (`1,327` rows in `metadata.csv` / `data/metadata/feature_cls.csv`):** Each row in `metadata.csv` is one `(file_name, label, feature)` entry (`1,327` rows total — previously rounded to `~1330` in earlier notes; an 80/20 split yields `N=266` test rows: `174` GOOD, `92` BAD). The `feature` column must use raw metadata names (`angle`, `dist.1`, `dist.6`, `dots`, `e.rought1`–`e.rought4`), which `META_TO_YOLO` in `src/dataset.py` maps to internal YOLO class names.
+  - **Row-level splitting caveat:** Unlike the thesis image-level protocol, `src/cross_validation.py` runs `StratifiedKFold` directly on `metadata.csv` rows (`skf.split(df, labels)`) without grouping by source image, so multiple feature rows from one image can enter both training and test folds. This repository's CV scripts therefore do **not** reproduce the thesis's image-level grouped CV split as-is.
+  - **Fixed-box default vs. `--use_yolo`:** In `src/dataset.py`, passing `--use_yolo` (`yolo_model` loaded) expands each image into all `YOLOv8m` feature detections, whereas running without `--use_yolo` (the default in `run_cv.py`, `run_inkjet_ablation.sh`, and `evaluate.py`, where `yolo_model=None`) falls back to one fixed normalized bounding box (`[0.5, 0.5, 0.3, 0.3]`) per `metadata.csv` row. During training, minority `BAD` samples are oversampled per feature up to `MAX_RATIO = 3.0` with light augmentation (`_augment_pil`).
 
 To prepare the data locally:
 1. Download the raw images from [Zenodo](https://zenodo.org/records/11444566) and set `export INKJET_DATA_DIR=/path/to/FTI_Zer0P_dataset`.
-2. Optionally fetch `metadata.csv` (`data/metadata/feature_cls.csv`) from Hugging Face with `python download_weights.py --also-data`.
+2. Optionally fetch `metadata.csv` (`data/metadata/feature_cls.csv`) from Hugging Face with `python download_weights.py --also-data`. Because `--also-data` writes to `data/inkjet_dataset/metadata.csv` (ignoring `INKJET_DATA_DIR`), either copy it to `$INKJET_DATA_DIR/metadata.csv` or pass `--metadata data/inkjet_dataset/metadata.csv --img_dir "$INKJET_DATA_DIR"`.
 
 ---
 
@@ -484,10 +498,10 @@ Key hyperparameters (verified against `configs/default.py`):
 | Parameter | Default in `configs/default.py` | Thesis CV Protocol / Notes |
 |---|---|---|
 | `SEP_LOSS_WEIGHT` | `0.01` | Exploratory single-split default; use `0.0` for the primary 5-fold CV baseline (`0.8673 ± 0.0230`). |
-| `BASE_CHANNELS` | `64` | `64` → `9.33 M` params (`cdm_proposed.pt`); pass `--base_channels 128` → `34.2 M` params (`cdm_baseline.pt`). |
-| `NUM_TRIALS` | `50` | Fast exploratory default (`scripts/run_cv*.sh`); use `--num_trials 100` (`run_inkjet_ablation.sh`) for thesis 5-fold CV. |
+| `BASE_CHANNELS` | `64` | `64` → `9.33 M` params (used across all `λ` in `run_inkjet_ablation.sh` and by `cdm_proposed.pt`); pass `--base_channels 128` → `34.2 M` params when loading/matching `cdm_baseline.pt` (`cdm_v3_baseline.pt`). |
+| `NUM_TRIALS` | `50` | Fast exploratory default (`scripts/run_cv*.sh`); use `--num_trials 100` (`run_inkjet_ablation.sh`) for `K=100` 5-fold CV estimates. |
 | `EPOCHS` | `100` | Training epochs per run / per fold. |
-| `BATCH_SIZE` | `128` | Use `64` when `λ > 0` (3 forward passes) or across all `λ` runs (`run_inkjet_ablation.sh`). |
+| `BATCH_SIZE` | `128` | Single-split `λ=0.0` default; use `--batch_size 64` when `λ > 0` (3 forward passes) and across all `λ` in the 5-fold CV ablation (`docs/EXPERIMENTS.md`, `run_inkjet_ablation.sh`). |
 | `SCHEDULE` | `cosine` | Cosine diffusion noise schedule (`T=1000`). |
 | `IMG_SIZE` | `128` | `128×128` RGB crop resolution fed to the CDM. |
 | `N_FOLDS` | `5` | 5-fold stratified cross-validation. |
